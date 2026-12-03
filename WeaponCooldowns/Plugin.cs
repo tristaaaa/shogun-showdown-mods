@@ -1,14 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Serialization;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
+using TileEnums;
 
 namespace WeaponCooldowns
 {
-    [BepInPlugin("com.flargington.shogunshowdown.weaponcooldowns", "Weapon Cooldowns", "1.0.0")]
+    [BepInPlugin("com.flargington.shogunshowdown.weaponcooldowns", "Weapon Cooldowns", "1.1")]
     public class Plugin : BaseUnityPlugin
     {
         // Only weapons whose setting differs from the game default; the config is read once at startup
@@ -55,10 +57,14 @@ namespace WeaponCooldowns
                 }
             }
 
+            EnchantmentCooldowns.Config = Config;
+            EnchantmentCooldowns.GameMaxCooldown = gameMaxCooldown;
+            Harmony harmony = new Harmony("com.flargington.shogunshowdown.weaponcooldowns");
+            harmony.CreateClassProcessor(typeof(EnchantmentCooldownPatch)).Patch();
             // Every tile, enemy tiles included, goes through Attack.Initialize, so skip the patch when nothing changed
             if (Overrides.Count > 0)
             {
-                new Harmony("com.flargington.shogunshowdown.weaponcooldowns").PatchAll();
+                harmony.CreateClassProcessor(typeof(AttackInitializePatch)).Patch();
             }
             Logger.LogInfo($"Weapon Cooldowns loaded ({weaponCount} weapons, {Overrides.Count} changed from the game default, max cooldown {Attack.maxCooldown})");
         }
@@ -75,6 +81,49 @@ namespace WeaponCooldowns
             {
                 __instance.Cooldown = cooldown;
             }
+        }
+    }
+
+    // The cooldown an enchantment adds is set on each reward and shop object in the game's scenes, not in code,
+    // so each setting is created the first time that enchantment is seen, with the game's value as its default
+    internal static class EnchantmentCooldowns
+    {
+        internal static ConfigFile Config;
+        internal static int GameMaxCooldown;
+
+        private static readonly Dictionary<AttackEffectEnum, ConfigEntry<int>> Entries = new Dictionary<AttackEffectEnum, ConfigEntry<int>>();
+
+        internal static void Apply(AddAttackEffectTileUpgrade upgrade)
+        {
+            if (!Entries.TryGetValue(upgrade.effect, out ConfigEntry<int> entry))
+            {
+                int gameDefault = upgrade.cooldownDelta;
+                entry = Config.Bind("Enchantments", upgrade.effect.ToString(), gameDefault,
+                    new ConfigDescription($"Cooldown this enchantment adds to a tile. Game default: {gameDefault}",
+                        // Widened to always include the game's value: Bind throws on a default outside the range
+                        new AcceptableValueRange<int>(Math.Min(0, gameDefault), Math.Max(GameMaxCooldown, gameDefault))));
+                Entries[upgrade.effect] = entry;
+            }
+            upgrade.cooldownDelta = entry.Value;
+        }
+    }
+
+    // Every method that reads cooldownDelta, so the offer text, the max-cooldown check and the upgrade all agree
+    [HarmonyPatch]
+    internal static class EnchantmentCooldownPatch
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            Type type = typeof(AddAttackEffectTileUpgrade);
+            yield return AccessTools.PropertyGetter(type, nameof(AddAttackEffectTileUpgrade.Description));
+            yield return AccessTools.Method(type, nameof(AddAttackEffectTileUpgrade.CanUpgradeTile));
+            yield return AccessTools.Method(type, nameof(AddAttackEffectTileUpgrade.CannotUpgradeText));
+            yield return AccessTools.Method(type, nameof(AddAttackEffectTileUpgrade.Upgrade));
+        }
+
+        private static void Prefix(AddAttackEffectTileUpgrade __instance)
+        {
+            EnchantmentCooldowns.Apply(__instance);
         }
     }
 }
