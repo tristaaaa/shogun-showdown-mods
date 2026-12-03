@@ -5,13 +5,14 @@ using HarmonyLib;
 
 namespace DevMode
 {
-    [BepInPlugin("com.flargington.shogunshowdown.devmode", "Dev Mode", "1.0.0")]
+    [BepInPlugin("com.flargington.shogunshowdown.devmode", "Dev Mode", "1.1")]
     public class Plugin : BaseUnityPlugin
     {
         private void Awake()
         {
-            ConfigEntry<bool> enabled = Config.Bind("General", "Enabled", true,
-                "Turns on the game's built-in developer mode (hotkeys and the C panel)");
+            // Off by default: the hotkeys are single keys that change a run or the save with no confirmation
+            ConfigEntry<bool> enabled = Config.Bind("General", "Enabled", false,
+                "Turns on the game's built-in developer mode: single-key cheats (H heal, K kill enemies, N next room or skip reward, M +100 coins, T +100 kill count, R back to the start screen, Q quick mode) and the C panel");
             if (!enabled.Value)
             {
                 Logger.LogInfo("Dev Mode disabled in config");
