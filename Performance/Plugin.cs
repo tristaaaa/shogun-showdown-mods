@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 
 namespace Performance
 {
-    [BepInPlugin("com.flargington.shogunshowdown.performance", "Performance", "1.0.0")]
+    [BepInPlugin("com.flargington.shogunshowdown.performance", "Performance", "1.1")]
     public class Plugin : BaseUnityPlugin
     {
         private static ManualLogSource log;
@@ -61,7 +61,8 @@ namespace Performance
         private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
             int changed = 0;
-            foreach (Camera camera in Camera.allCameras)
+            // Camera.allCameras leaves out cameras that are switched off when the scene loads
+            foreach (Camera camera in Object.FindObjectsOfType<Camera>(true))
             {
                 bool hadAntiAliasing = camera.allowMSAA;
                 camera.allowMSAA = false;
