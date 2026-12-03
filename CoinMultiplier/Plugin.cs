@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 
 namespace CoinMultiplier
 {
-    [BepInPlugin("com.flargington.shogunshowdown.coinmultiplier", "Coin Multiplier", "1.1.0")]
+    [BepInPlugin("com.flargington.shogunshowdown.coinmultiplier", "Coin Multiplier", "1.2")]
     public class Plugin : BaseUnityPlugin
     {
         public const float MinMultiplier = 1f;
@@ -91,16 +91,14 @@ namespace CoinMultiplier
         }
     }
 
+    // Raises the pickup's own value before the game adds it, so the coin total changes once per pickup.
+    // Safe because every coin is a fresh copy that is destroyed right after it is picked up.
     [HarmonyPatch(typeof(CoinPickup), "PickUpEffect")]
     internal static class CoinPickupPatch
     {
-        private static void Postfix(CoinPickup __instance)
+        private static void Prefix(CoinPickup __instance)
         {
-            int extra = Plugin.ExtraCoins(__instance.value);
-            if (extra > 0)
-            {
-                Globals.Coins += extra;
-            }
+            __instance.value += Plugin.ExtraCoins(__instance.value);
         }
     }
 
