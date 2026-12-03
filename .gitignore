@@ -21,3 +21,6 @@ save-backups/
 CLAUDE.md
 
 .DS_Store
+
+# Local knowledge graph (includes the decompiled game code)
+graphify-out/
