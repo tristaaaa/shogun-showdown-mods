@@ -1,22 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.IO;
 using System.Runtime.Serialization;
 using System.Text;
 using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
-using TileEnums;
+using Parameters;
 
-namespace WeaponCooldowns
+namespace WeaponRebalances
 {
-    [BepInPlugin("com.flargington.shogunshowdown.weaponcooldowns", "Weapon Cooldowns", "1.2")]
+    [BepInPlugin("com.flargington.shogunshowdown.weaponrebalances", "Weapon Rebalances", "1.3")]
     public class Plugin : BaseUnityPlugin
     {
         // Only weapons whose setting differs from the game default; the config is read once at startup
-        internal static readonly Dictionary<Type, int> Overrides = new Dictionary<Type, int>();
+        internal static readonly Dictionary<Type, int> Cooldowns = new Dictionary<Type, int>();
+        internal static readonly Dictionary<Type, int> Damage = new Dictionary<Type, int>();
+        internal static readonly Dictionary<Type, int> UpgradeSlots = new Dictionary<Type, int>();
 
         private void Awake()
         {
@@ -26,7 +28,6 @@ namespace WeaponCooldowns
             ConfigWriter.Metadata = Info.Metadata;
 
             int gameMaxCooldown = Attack.maxCooldown;
-            ConfigWriter.RangeMax = gameMaxCooldown;
             ConfigEntry<int> maxCooldown = Config.Bind("General", "MaxCooldown", gameMaxCooldown,
                 new ConfigDescription($"Highest cooldown any weapon can have, including after upgrades. Weapons above it are lowered to it, and upgrades that would raise a weapon past it are not offered. Game default: {gameMaxCooldown}",
                     new AcceptableValueRange<int>(0, gameMaxCooldown)));
@@ -34,63 +35,117 @@ namespace WeaponCooldowns
             Attack.maxCooldown = maxCooldown.Value;
 
             // GetTypesFromAssembly skips types that fail to load instead of throwing like Assembly.GetTypes
-            IEnumerable<Type> attackTypes = AccessTools.GetTypesFromAssembly(typeof(Attack).Assembly)
+            List<(Type type, string name, int cooldown, int damage)> weapons = new List<(Type, string, int, int)>();
+            foreach (Type type in AccessTools.GetTypesFromAssembly(typeof(Attack).Assembly)
                 .Where(t => t.IsSubclassOf(typeof(Attack)) && !t.IsAbstract)
-                .OrderBy(t => t.Name);
-
-            int weaponCount = 0;
-            foreach (Type type in attackTypes)
+                .OrderBy(t => t.Name))
             {
-                int gameDefault;
                 try
                 {
-                    // InitialCooldown is a constant getter, so an instance that skipped its constructor can
-                    // still report it. This reads each weapon's default from the game instead of a copied table.
-                    gameDefault = ((Attack)FormatterServices.GetUninitializedObject(type)).InitialCooldown;
+                    // Both are constant getters, so an instance that skipped its constructor can still report them
+                    Attack attack = (Attack)FormatterServices.GetUninitializedObject(type);
+                    string name = type.Name.EndsWith("Attack") ? type.Name.Substring(0, type.Name.Length - "Attack".Length) : type.Name;
+                    weapons.Add((type, name, attack.InitialCooldown, attack.InitialValue));
                 }
                 catch (Exception e)
                 {
-                    Logger.LogWarning($"Could not read the default cooldown of {type.Name}, skipping it: {e.Message}");
-                    continue;
-                }
-
-                string weapon = type.Name.EndsWith("Attack") ? type.Name.Substring(0, type.Name.Length - "Attack".Length) : type.Name;
-                ConfigEntry<int> cooldown = Config.Bind("Cooldowns", weapon, gameDefault,
-                    new ConfigDescription($"Starting cooldown in turns. Game default: {gameDefault}",
-                        new AcceptableValueRange<int>(0, gameMaxCooldown)));
-                weaponCount++;
-                if (cooldown.Value != gameDefault)
-                {
-                    Overrides[type] = cooldown.Value;
+                    Logger.LogWarning($"Could not read the defaults of {type.Name}, skipping it: {e.Message}");
                 }
             }
 
+            // Ranges include every game default, since Bind throws on a default outside its range
+            int cooldownMax = Math.Max(gameMaxCooldown, weapons.Max(w => w.cooldown));
+            int damageMax = Math.Max(Attack.maxValue, weapons.Max(w => w.damage));
+            int gameSlots = GameParams.numberOfUpgradeSlotsForTilesInStartingDeck;
+            ConfigWriter.AddListSection("Cooldowns", "Starting cooldown in turns for each weapon.", cooldownMax);
+            ConfigWriter.AddListSection("Damage", "Starting damage for each weapon. Weapons that deal no damage are not listed. Enemies using the same weapon are not affected.", damageMax);
+            ConfigWriter.AddListSection("Enchantments", "Cooldown each enchantment adds to a tile. Each one is added the first time it is offered in a run, with the game's value as its default.", gameMaxCooldown);
             EnchantmentCooldowns.Config = Config;
             EnchantmentCooldowns.GameMaxCooldown = gameMaxCooldown;
-            Harmony harmony = new Harmony("com.flargington.shogunshowdown.weaponcooldowns");
-            harmony.CreateClassProcessor(typeof(EnchantmentCooldownPatch)).Patch();
-            // Every tile, enemy tiles included, goes through Attack.Initialize, so skip the patch when nothing changed
-            if (Overrides.Count > 0)
+            ConfigWriter.AddListSection("UpgradeSlots", $"Upgrade slots a new tile of each weapon gets. Left at {gameSlots}, the game decides as usual: {gameSlots} for the starting deck and a random 2 to 4 for new-tile rewards. Any other number is used for every new tile of that weapon.", Attack.maxMaxLevel);
+
+            foreach ((Type type, string name, int cooldown, int damage) in weapons)
             {
-                harmony.CreateClassProcessor(typeof(AttackInitializePatch)).Patch();
+                Bind("Cooldowns", name, cooldown, cooldownMax, type, Cooldowns);
+                // Value -1 means the weapon deals no damage (HasValue is Value >= 0)
+                if (damage >= 0)
+                {
+                    Bind("Damage", name, damage, damageMax, type, Damage);
+                }
+                Bind("UpgradeSlots", name, gameSlots, Attack.maxMaxLevel, type, UpgradeSlots);
             }
             ConfigWriter.Save();
-            Logger.LogInfo($"Weapon Cooldowns loaded ({weaponCount} weapons, {Overrides.Count} changed from the game default, max cooldown {Attack.maxCooldown})");
+
+            Harmony harmony = new Harmony("com.flargington.shogunshowdown.weaponrebalances");
+            harmony.CreateClassProcessor(typeof(EnchantmentCooldownPatch)).Patch();
+            // Every tile goes through Attack.Initialize, so skip the weapon patches when nothing changed
+            if (Cooldowns.Count + Damage.Count + UpgradeSlots.Count > 0)
+            {
+                harmony.CreateClassProcessor(typeof(AttackInitializePatch)).Patch();
+                harmony.CreateClassProcessor(typeof(RestoreTilePatch)).Patch();
+                harmony.CreateClassProcessor(typeof(EnemyTilePatch)).Patch();
+            }
+            Logger.LogInfo($"Weapon Rebalances loaded ({weapons.Count} weapons, {Cooldowns.Count} cooldowns, {Damage.Count} damage values and {UpgradeSlots.Count} upgrade slot counts changed from the game default, max cooldown {Attack.maxCooldown})");
+        }
+
+        private void Bind(string section, string weapon, int gameDefault, int max, Type type, Dictionary<Type, int> overrides)
+        {
+            ConfigEntry<int> entry = Config.Bind(section, weapon, gameDefault,
+                new ConfigDescription("", new AcceptableValueRange<int>(0, max)));
+            if (entry.Value != gameDefault)
+            {
+                overrides[type] = entry.Value;
+            }
         }
     }
 
-    // Initialize is where every new tile gets Cooldown = InitialCooldown. Upgrades then adjust from this
-    // value, and tiles restored from a saved run keep the cooldown that was saved with them.
+    // Initialize is where every new tile gets its starting damage, cooldown and upgrade slots
     [HarmonyPatch(typeof(Attack), nameof(Attack.Initialize))]
     internal static class AttackInitializePatch
     {
+        // Set while a tile is restored from a saved run, which keeps its saved stats,
+        // and while an enemy creates the tile it is about to play
+        internal static bool Skip;
+
         private static void Postfix(Attack __instance)
         {
-            if (Plugin.Overrides.TryGetValue(__instance.GetType(), out int cooldown))
+            if (Skip)
+            {
+                return;
+            }
+            Type type = __instance.GetType();
+            if (Plugin.Cooldowns.TryGetValue(type, out int cooldown))
             {
                 __instance.Cooldown = cooldown;
             }
+            if (Plugin.Damage.TryGetValue(type, out int damage))
+            {
+                __instance.Value = damage;
+                __instance.BaseValue = damage;
+            }
+            if (Plugin.UpgradeSlots.TryGetValue(type, out int slots))
+            {
+                __instance.MaxLevel = slots;
+            }
         }
+    }
+
+    // A saved tile's upgrade slots come only from the save, so the patch above would replace them
+    [HarmonyPatch(typeof(TilesFactory), nameof(TilesFactory.Create), new[] { typeof(TileSaveData) })]
+    internal static class RestoreTilePatch
+    {
+        private static void Prefix() => AttackInitializePatch.Skip = true;
+
+        private static void Finalizer() => AttackInitializePatch.Skip = false;
+    }
+
+    // Enemies play tiles from the same weapon list, so a damage change would also change enemy attacks
+    [HarmonyPatch(typeof(Enemy), "CreateAndAddTileToAttackQueue")]
+    internal static class EnemyTilePatch
+    {
+        private static void Prefix() => AttackInitializePatch.Skip = true;
+
+        private static void Finalizer() => AttackInitializePatch.Skip = false;
     }
 
     // The cooldown an enchantment adds is set on each reward and shop object in the game's scenes, not in code,
@@ -108,7 +163,7 @@ namespace WeaponCooldowns
             {
                 int gameDefault = cooldownDelta;
                 entry = Config.Bind("Enchantments", enchantment, gameDefault,
-                    new ConfigDescription($"Cooldown this enchantment adds to a tile. Game default: {gameDefault}",
+                    new ConfigDescription("",
                         // Widened to always include the game's value: Bind throws on a default outside the range
                         new AcceptableValueRange<int>(Math.Min(0, gameDefault), Math.Max(GameMaxCooldown, gameDefault))));
                 Entries[enchantment] = entry;
@@ -146,22 +201,23 @@ namespace WeaponCooldowns
             }
         }
     }
-    // BepInEx writes a full comment block above every setting. The weapon and enchantment lists instead get
-    // one block per section, with only the default above each setting. Other sections keep BepInEx's layout.
+
+    // BepInEx writes a full comment block above every setting. Each list section instead shares one description, type and range block,
+    // with only the default above each setting
     internal static class ConfigWriter
     {
         internal static ConfigFile Config;
         internal static BepInPlugin Metadata;
-        internal static int RangeMax;
 
-        private static readonly Dictionary<string, string> ListSections = new Dictionary<string, string>
-        {
-            ["Cooldowns"] = "Starting cooldown in turns for each weapon.",
-            ["Enchantments"] = "Cooldown each enchantment adds to a tile. Each one is added the first time it is offered in a run, with the game's value as its default.",
-        };
+        private static readonly Dictionary<string, (string description, string range)> ListSections = new Dictionary<string, (string, string)>();
 
         // Settings in the file that have not been loaded yet, such as enchantments not offered so far this session
         private static readonly PropertyInfo OrphanedEntries = AccessTools.Property(typeof(ConfigFile), "OrphanedEntries");
+
+        internal static void AddListSection(string section, string description, int max)
+        {
+            ListSections[section] = (description, new AcceptableValueRange<int>(0, max).ToDescriptionString());
+        }
 
         internal static void Save()
         {
@@ -174,7 +230,6 @@ namespace WeaponCooldowns
 
             var rows = Config.Select(kv => (definition: kv.Key, entry: kv.Value, value: kv.Value.GetSerializedValue()))
                 .Concat(orphans.Select(kv => (definition: kv.Key, entry: (ConfigEntryBase)null, value: kv.Value)));
-            string sharedRange = new AcceptableValueRange<int>(0, RangeMax).ToDescriptionString();
             Dictionary<string, string> knownDefaults = ReadWrittenDefaults();
 
             using (StreamWriter writer = new StreamWriter(Config.ConfigFilePath, false, new UTF8Encoding(false)))
@@ -185,13 +240,13 @@ namespace WeaponCooldowns
                 foreach (var section in rows.GroupBy(r => r.definition.Section).OrderBy(g => g.Key))
                 {
                     writer.WriteLine($"[{section.Key}]");
-                    bool list = ListSections.TryGetValue(section.Key, out string description);
+                    bool list = ListSections.TryGetValue(section.Key, out var header);
                     if (list)
                     {
                         writer.WriteLine();
-                        writer.WriteLine($"## {description}");
+                        writer.WriteLine($"## {header.description}");
                         writer.WriteLine("# Setting type: Int32");
-                        writer.WriteLine(sharedRange);
+                        writer.WriteLine(header.range);
                     }
                     foreach (var row in list ? section.OrderBy(r => r.definition.Key) : (IEnumerable<(ConfigDefinition definition, ConfigEntryBase entry, string value)>)section)
                     {
@@ -213,7 +268,7 @@ namespace WeaponCooldowns
                             writer.WriteLine($"# Default value: {row.entry.DefaultValue}");
                             // An enchantment's range is widened when the game's value falls outside the shared one
                             string range = row.entry.Description.AcceptableValues?.ToDescriptionString();
-                            if (range != null && range != sharedRange)
+                            if (range != null && range != header.range)
                             {
                                 writer.WriteLine(range);
                             }
@@ -225,7 +280,7 @@ namespace WeaponCooldowns
             }
         }
 
-        // "Section.Key" -> default, from the "# Default value" line this writer put above each setting last time
+        // "Section.Key" -> default, from the "# Default value" line written above each setting last time
         private static Dictionary<string, string> ReadWrittenDefaults()
         {
             Dictionary<string, string> defaults = new Dictionary<string, string>();

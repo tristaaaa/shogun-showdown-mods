@@ -9,7 +9,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DevMode", "DevMode\DevMode.
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Performance", "Performance\Performance.csproj", "{CAFF4B9A-C8DD-41A4-9CC6-3B73C87A4AB6}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WeaponCooldowns", "WeaponCooldowns\WeaponCooldowns.csproj", "{9191002E-89ED-4381-A220-AE4DC77160EA}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WeaponRebalances", "WeaponRebalances\WeaponRebalances.csproj", "{9191002E-89ED-4381-A220-AE4DC77160EA}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
