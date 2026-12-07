@@ -9,23 +9,23 @@ cd "$(dirname "$0")" || exit 1
 
 # Homebrew's dotnet needs DOTNET_ROOT to find its runtime (Apple Silicon, then Intel prefix)
 if [ -z "$DOTNET_ROOT" ]; then
-  for dir in /opt/homebrew/opt/dotnet/libexec /usr/local/opt/dotnet/libexec; do
-    if [ -d "$dir" ]; then
-      export DOTNET_ROOT="$dir"
-      break
-    fi
-  done
+    for dir in /opt/homebrew/opt/dotnet/libexec /usr/local/opt/dotnet/libexec; do
+        if [ -d "$dir" ]; then
+            export DOTNET_ROOT="$dir"
+            break
+        fi
+    done
 fi
 
 if [ $# -eq 0 ]; then
-  set -- ShogunShowdownMods.sln
+    set -- ShogunShowdownMods.sln
 fi
 
 for target in "$@"; do
-  if ! dotnet build "$target" -c Release --nologo -v minimal; then
-    echo "Build failed. Mods that built were installed; any that failed keep their previous version in the game."
-    exit 1
-  fi
+    if ! dotnet build "$target" -c Release --nologo -v minimal; then
+        echo "Build failed. Mods that built were installed; any that failed keep their previous version in the game."
+        exit 1
+    fi
 done
 
 echo "Done. Restart the game to load the changes."
